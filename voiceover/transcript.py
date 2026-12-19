@@ -46,6 +46,10 @@ _SUBAGENT_PROMPT_PREFIX = "You are a subagent"
 # the front of the next turn's narration.
 _SYNTHETIC_MODEL = "<synthetic>"
 
+# An assistant message that paused for a tool call; any other stop reason (or
+# none, in older transcripts) means the message closed its turn.
+_MID_TURN_STOP_REASON = "tool_use"
+
 
 @dataclass
 class CycleStats:
@@ -128,6 +132,39 @@ def is_status_notice(entry) -> bool:
         return True
     message = entry.get("message")
     return isinstance(message, dict) and message.get("model") == _SYNTHETIC_MODEL
+
+
+def _is_tool_result(entry) -> bool:
+    """True for the user envelope that carries a tool's result back to the model."""
+    message = entry.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    return isinstance(content, list) and any(
+        isinstance(block, dict) and block.get("type") == "tool_result" for block in content)
+
+
+def turn_finished(transcript_path) -> bool:
+    """True once the closing assistant message of the turn that just ended is
+    in the transcript.
+
+    Claude Code writes that message a little AFTER Stop fires, so the stop hook
+    must wait for it. "Some unread text exists" is not the signal: older unread
+    text would end the wait early and leave the real finale a turn late. Scan
+    back from the newest row: an assistant message that is not a pause for a
+    tool call is the finale; the row that opened the turn (a prompt or a
+    background notification - anything but a tool result) means none has
+    landed yet.
+    """
+    for entry in _iter_entries_reversed(transcript_path):
+        if entry.get("isSidechain"):
+            continue
+        kind = entry.get("type")
+        if kind == "user" and not _is_tool_result(entry):
+            return False
+        if kind == "assistant" and not is_status_notice(entry):
+            message = entry.get("message")
+            reason = message.get("stop_reason") if isinstance(message, dict) else None
+            return reason != _MID_TURN_STOP_REASON
+    return False
 
 
 def _assistant_blocks(entry) -> list:

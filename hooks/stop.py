@@ -16,6 +16,28 @@ from pathlib import Path
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PLUGIN_ROOT))
 
+# Ends as soon as the finale lands, so the cap only costs a turn that wrote
+# nothing; it sits well inside the hook's 30 second timeout.
+_FLUSH_POLLS = 20
+_FLUSH_POLL_SECONDS = 0.5
+
+
+def wait_for_finale(transcript_path) -> int:
+    """Block until the turn's closing message is in the transcript, or the cap
+    runs out. Returns how many times it waited.
+
+    Claude Code writes that message after Stop fires - ~0.5s on a quiet
+    machine, several seconds under load on Windows. The wait ends on the
+    message itself, never on "some text is unread": older unread text would
+    end it at once and push the real finale a whole turn late."""
+    from voiceover.transcript import turn_finished
+
+    waits = 0
+    while waits < _FLUSH_POLLS and not turn_finished(transcript_path):
+        time.sleep(_FLUSH_POLL_SECONDS)
+        waits += 1
+    return waits
+
 
 def main():
     payload = json.load(sys.stdin)
@@ -62,19 +84,10 @@ def main():
         spoken = False
         try:
             _log("stop", "enter size=%s" % _os.path.getsize(transcript_path), cwd)
-            # The final assistant message is flushed to the transcript shortly
-            # AFTER Stop fires (measured ~0.5s); poll briefly so the finale is
-            # actually readable instead of always arriving one turn late.
+            waits = wait_for_finale(transcript_path)
             prose, offset, shown = peek_new_prose_stamped(transcript_path)
-            retries = 0
-            for _ in range(10):
-                if prose:
-                    break
-                time.sleep(0.5)
-                prose, offset, shown = peek_new_prose_stamped(transcript_path)
-                retries += 1
-            _log("stop", "peek after %d retries: %d chars, size=%s" % (
-                retries, len(prose or ""), _os.path.getsize(transcript_path)), cwd)
+            _log("stop", "peek after %d waits: %d chars, size=%s" % (
+                waits, len(prose or ""), _os.path.getsize(transcript_path)), cwd)
             spoken = bool(prose)
             if prose and enqueue_speech(prose, cwd=cwd, full=True, session=session,
                                         shown=shown, source="stop"):
