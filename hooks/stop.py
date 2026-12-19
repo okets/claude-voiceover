@@ -3,7 +3,9 @@
 
 Reads the Stop payload from stdin. Concise and tools speak
 completion_message(cycle_stats(transcript_path)); narrator queues Claude's
-unread closing prose, or plays the decide sound when there is none; quiet
+unread prose plus the closing message from this hook's own input (the
+transcript can lag it by tens of seconds on Windows), or plays the decide
+sound when there is nothing to say; quiet
 plays the decide sound; stop_hook_active is skipped to avoid announcement
 loops. Never blocks, never prints to stdout, always exits 0.
 """
@@ -78,22 +80,30 @@ def main():
         if narrator.stands_down(session, transcript_path):
             return  # the mod ends this turn itself (turn.complete)
         from voiceover.debuglog import log as _log
-        from voiceover.prose import commit_offset, peek_new_prose_stamped
+        from voiceover.prose import (closing_speech, commit_offset, note_spoken,
+                                     peek_new_prose_stamped)
         from voiceover.speech import ensure_drainer, enqueue_speech
         import os as _os
         spoken = False
         try:
             _log("stop", "enter size=%s" % _os.path.getsize(transcript_path), cwd)
-            waits = wait_for_finale(transcript_path)
+            finale = payload.get("last_assistant_message")
+            waits = 0
+            if not (isinstance(finale, str) and finale.strip()):
+                finale = None  # older Claude Code: only the transcript has it
+                waits = wait_for_finale(transcript_path)
             prose, offset, shown = peek_new_prose_stamped(transcript_path)
-            _log("stop", "peek after %d waits: %d chars, size=%s" % (
-                waits, len(prose or ""), _os.path.getsize(transcript_path)), cwd)
-            spoken = bool(prose)
-            if prose and enqueue_speech(prose, cwd=cwd, full=True, session=session,
-                                        shown=shown, source="stop"):
+            speech, from_payload = closing_speech(prose, finale)
+            _log("stop", "unread=%d chars, payload finale=%s, waits=%d, size=%s" % (
+                len(prose or ""), from_payload, waits, _os.path.getsize(transcript_path)), cwd)
+            spoken = bool(speech)
+            if speech and enqueue_speech(speech, cwd=cwd, full=True, session=session,
+                                         shown=shown, source="stop"):
                 # The finale is Claude's own closing words. It goes to the BACK
                 # of the queue: order is what makes narration followable.
                 commit_offset(transcript_path, offset)
+                if from_payload:
+                    note_spoken(transcript_path, finale)  # its row may land later
             ensure_drainer(cwd)
         finally:
             # The turn is over, whatever went wrong above: the engine goes

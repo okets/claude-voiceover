@@ -12,14 +12,18 @@ offset is a complete, restart-safe cursor. Stdlib only.
 """
 
 import datetime
+import hashlib
 import json
 import re
+import time
 from pathlib import Path
 
 from .settings import data_dir
 from .transcript import is_status_notice
 
 _STATE_FILE_NAME = "prose_state.json"
+_SPOKEN_FILE_NAME = "prose_spoken.json"
+_SPOKEN_TTL_SECONDS = 600  # a closing message's row lands within seconds, never minutes
 _MAX_TRACKED_TRANSCRIPTS = 20
 
 
@@ -58,8 +62,11 @@ def peek_new_prose_stamped(transcript_path):
             return None, start, None
         new_offset = start + last_newline + 1
         texts, shown = [], None
+        already_spoken = _spoken_digests(str(path))
         for line in blob[: last_newline + 1].splitlines():
             text = _assistant_text(line)
+            if text and already_spoken and _digest(clean_for_speech(text)) in already_spoken:
+                continue  # a closing message the stop hook spoke from its payload
             if text:
                 texts.append(text)
                 if shown is None:
@@ -96,6 +103,59 @@ def commit_offset(transcript_path, offset) -> None:
             json.dump(state, handle)
     except Exception:
         pass
+
+
+def closing_speech(unread, finale):
+    """What the stop hook speaks, and whether `finale` was not yet in the
+    transcript: the unread prose, then the closing message from Stop's own
+    payload unless the unread prose already ends with it.
+
+    The transcript can lag the payload by tens of seconds on Windows, so the
+    payload is the source of truth for the closing message."""
+    spoken_finale = clean_for_speech(finale) if isinstance(finale, str) else ""
+    if not spoken_finale:
+        return unread, False
+    if unread and unread.endswith(spoken_finale):
+        return unread, False
+    return ("%s\n%s" % (unread, spoken_finale) if unread else spoken_finale), True
+
+
+def note_spoken(transcript_path, markdown) -> None:
+    """Remember a message spoken without its transcript row, so the row, when
+    it finally lands, is skipped instead of being narrated a turn late."""
+    try:
+        speech = clean_for_speech(markdown)
+        state = _load_spoken()
+        now = time.time()
+        key = str(transcript_path)
+        recent = [entry for entry in state.get(key, []) if now - entry[1] < _SPOKEN_TTL_SECONDS]
+        recent.append([_digest(speech), now])
+        state = {path: entries for path, entries in state.items()
+                 if any(now - entry[1] < _SPOKEN_TTL_SECONDS for entry in entries)}
+        state[key] = recent
+        with open(data_dir() / _SPOKEN_FILE_NAME, "w", encoding="utf-8") as handle:
+            json.dump(state, handle)
+    except Exception:
+        pass
+
+
+def _spoken_digests(transcript_path) -> set:
+    now = time.time()
+    return {digest for digest, stamp in _load_spoken().get(transcript_path, [])
+            if now - stamp < _SPOKEN_TTL_SECONDS}
+
+
+def _load_spoken() -> dict:
+    try:
+        with open(data_dir() / _SPOKEN_FILE_NAME, encoding="utf-8") as handle:
+            state = json.load(handle)
+        return state if isinstance(state, dict) else {}
+    except Exception:
+        return {}
+
+
+def _digest(speech) -> str:
+    return hashlib.sha1(speech.encode("utf-8")).hexdigest()[:16]
 
 
 def skip_unread(transcript_path) -> None:

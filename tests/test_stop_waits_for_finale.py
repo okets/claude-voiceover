@@ -124,4 +124,63 @@ subprocess.run([sys.executable, str(REPO_ROOT / "hooks" / "stop.py")],
 check("a second stop finds nothing left unread",
       not any("finale" in t for t in queued_texts()), queued_texts())
 
+# --- Stop's own payload carries the closing message ----------------------------
+# On Windows the transcript may not hold it for tens of seconds (observed: a
+# finale only readable at the NEXT turn's first tool call), so the hook speaks
+# `last_assistant_message` from its input instead of waiting for the file.
+
+def run_stop(path, finale=None):
+    payload = {"cwd": str(REPO_ROOT), "transcript_path": str(path), "session_id": "S1"}
+    if finale is not None:
+        payload["last_assistant_message"] = finale
+    began = time.time()
+    subprocess.run([sys.executable, str(REPO_ROOT / "hooks" / "stop.py")],
+                   input=json.dumps(payload), capture_output=True, text=True,
+                   env=os.environ.copy(), timeout=30)
+    return time.time() - began
+
+
+def run_pre_tool(path):
+    subprocess.run([sys.executable, str(REPO_ROOT / "hooks" / "pre_tool_use.py")],
+                   input=json.dumps({"cwd": str(REPO_ROOT), "transcript_path": str(path),
+                                     "session_id": "S1", "tool_name": "Bash", "tool_input": {}}),
+                   capture_output=True, text=True, env=os.environ.copy(), timeout=30)
+
+
+spool.clear()
+path = write("payload.jsonl", [prompt()])
+commit_offset(str(path), path.stat().st_size)
+append(path, notification())            # the reply is not in the file, and may not be for a long while
+elapsed = run_stop(path, finale="All done. **Tests** are green.")
+check("the finale is spoken from the payload, cleaned for the voice",
+      queued_texts() == ["All done. Tests are green."], queued_texts())
+check("without waiting on the transcript", elapsed < 5.0, elapsed)
+
+spool.clear()
+append(path, assistant("All done. **Tests** are green."))   # the row finally lands
+run_pre_tool(path)
+check("the row that lands late is not spoken a second time", queued_texts() == [], queued_texts())
+
+spool.clear()
+append(path, assistant("A later, different message."))
+run_pre_tool(path)
+check("but the next message is", queued_texts() == ["A later, different message."], queued_texts())
+
+spool.clear()
+path = write("both.jsonl", [prompt()])
+commit_offset(str(path), path.stat().st_size)
+append(path, assistant("Older text nobody heard."))
+append(path, notification())
+run_stop(path, finale="The new closing message.")
+check("unread text and the payload's finale are spoken together, in order",
+      queued_texts() == ["Older text nobody heard.\nThe new closing message."], queued_texts())
+
+spool.clear()
+path = write("landed.jsonl", [prompt()])
+commit_offset(str(path), path.stat().st_size)
+append(path, assistant("Closing words already in the file."))
+run_stop(path, finale="Closing words already in the file.")
+check("a finale already in the transcript is spoken once",
+      queued_texts() == ["Closing words already in the file."], queued_texts())
+
 report()

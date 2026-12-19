@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.8.2 - 2026-12-20
+
+### Fixed
+- Narrator on Windows: a turn's closing message is spoken when the turn ends, not at the
+  next turn's first tool call, and the finished-task chime no longer replaces it. Claude
+  Code can write the closing message to the transcript tens of seconds after the stop hook
+  runs (measured: not there after a 10 second wait), so the hook found nothing, chimed,
+  and the message was narrated a turn late. The hook now speaks the closing message from
+  its own input (`last_assistant_message`) and remembers it, so the transcript row that
+  lands later is skipped. Claude Code versions that do not send that field still use the
+  1.8.1 wait for the closing message.
+
 ## 1.8.1 - 2026-12-20
 
 ### Fixed
