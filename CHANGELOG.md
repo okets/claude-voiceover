@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.8.1 - 2026-12-20
+
+### Fixed
+- Narrator: a turn's closing message is no longer spoken a whole turn late. Claude Code
+  writes that message to the transcript a little after the stop hook fires, sometimes
+  seconds later under load on Windows. The hook stopped waiting as soon as any unread text
+  existed, so older unread text ended the wait, was spoken, and the real closing message
+  was left for the next turn's stop - which then did the same, minutes late, every turn.
+  The hook now waits for the closing message itself (up to 10 seconds, ending the moment
+  it lands) and speaks everything unread together.
+
 ## 1.8.0 - 2026-11-23
 
 ### Changed
